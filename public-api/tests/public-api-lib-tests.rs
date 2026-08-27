@@ -193,6 +193,127 @@ pub enum Foo {
     assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
 }
 
+// `bindgen` can render a C enum as a module of constants plus a use-rename, which
+// makes the underlying type publicly reachable both as `_E::Type` and as `E`.
+// Whenever a type is reachable by several public paths, the path chosen to
+// render references to it must not depend on how the items reach the crate
+// root.
+//
+// `_E::Type` aliases a primitive and `_S::Type` is a struct, because a
+// re-export of a primitive has no item id to inline with and therefore takes a
+// different path through item processing than a re-export of a real item.
+#[test]
+fn diff_empty_when_moving_items_into_reexported_private_module() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+pub mod _E {
+    pub type Type = i32;
+    pub const A: Type = 0;
+}
+pub use _E::Type as E;
+pub type PE = *mut _E::Type;
+
+pub mod _S {
+    pub struct Type {
+        pub field: i32,
+    }
+}
+pub use _S::Type as S;
+pub type PS = *mut _S::Type;
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+mod generated {
+    pub mod _E {
+        pub type Type = i32;
+        pub const A: Type = 0;
+    }
+    pub use _E::Type as E;
+    pub type PE = *mut _E::Type;
+
+    pub mod _S {
+        pub struct Type {
+            pub field: i32,
+        }
+    }
+    pub use _S::Type as S;
+    pub type PS = *mut _S::Type;
+}
+
+pub use generated::_E;
+pub use generated::_S;
+pub use generated::E;
+pub use generated::PE;
+pub use generated::PS;
+pub use generated::S;
+    "#,
+    );
+
+    assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
+}
+
+// Same reachability as `diff_empty_when_moving_items_into_reexported_private_module`,
+// but here the only difference between the two crates is the syntax of the
+// re-export itself, which isolates path selection from any change in module
+// nesting.
+#[test]
+fn diff_empty_when_switching_glob_reexport_to_named_reexport() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+mod generated {
+    pub mod _E {
+        pub type Type = i32;
+        pub const A: Type = 0;
+    }
+    pub use _E::Type as E;
+    pub type PE = *mut _E::Type;
+
+    pub mod _S {
+        pub struct Type {
+            pub field: i32,
+        }
+    }
+    pub use _S::Type as S;
+    pub type PS = *mut _S::Type;
+}
+
+pub use generated::*;
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+mod generated {
+    pub mod _E {
+        pub type Type = i32;
+        pub const A: Type = 0;
+    }
+    pub use _E::Type as E;
+    pub type PE = *mut _E::Type;
+
+    pub mod _S {
+        pub struct Type {
+            pub field: i32,
+        }
+    }
+    pub use _S::Type as S;
+    pub type PS = *mut _S::Type;
+}
+
+pub use generated::_E;
+pub use generated::_S;
+pub use generated::E;
+pub use generated::PE;
+pub use generated::PS;
+pub use generated::S;
+    "#,
+    );
+
+    assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
+}
+
 #[test]
 fn diff_with_removed_items() {
     // Create independent build dirs so all tests can run in parallel
