@@ -4,7 +4,7 @@ use crate::intermediate_public_item::IntermediatePublicItem;
 use crate::nameable_item::NameableItem;
 use crate::path_component::PathComponent;
 use crate::tokens::Token;
-use std::{borrow::Cow, cmp::Ordering, collections::HashMap};
+use std::{borrow::Cow, cmp::Reverse, collections::HashMap};
 
 use rustdoc_types::{
     Abi, AssocItemConstraint, AssocItemConstraintKind, Attribute, AttributeRepr, Constant, Crate,
@@ -1037,35 +1037,25 @@ impl<'c> RenderingContext<'c> {
     }
 
     fn best_item_for_id(&self, id: &'c Id) -> Option<&'c IntermediatePublicItem<'c>> {
-        match self.id_to_items.get(&id) {
-            None => None,
-            Some(items) => {
-                items
-                    .iter()
-                    .max_by(|a, b| {
-                        // If there is any item in the path that has been
-                        // renamed/re-exported, i.e. that is not the original
-                        // path, prefer that less than an item with a path where
-                        // all items are original.
-                        let mut ordering = match (
-                            a.path_contains_renamed_item(),
-                            b.path_contains_renamed_item(),
-                        ) {
-                            (true, false) => Ordering::Less,
-                            (false, true) => Ordering::Greater,
-                            _ => Ordering::Equal,
-                        };
-
-                        // If we still can't make up our mind, go with the shortest path
-                        if ordering == Ordering::Equal {
-                            ordering = b.path().len().cmp(&a.path().len());
-                        }
-
-                        ordering
-                    })
-                    .copied()
-            }
-        }
+        // Rank the paths that name this item and take the best one. Every part
+        // of the key is a penalty, so `Reverse` turns the lowest penalty into
+        // the maximum. Ties keep the last candidate, as `max_by_key` documents.
+        self.id_to_items
+            .get(&id)?
+            .iter()
+            .max_by_key(|item| {
+                Reverse((
+                    // Prefer naming the item at its declaration, then under its
+                    // own name, and only then under some other name.
+                    item.final_name_kind(),
+                    // Prefer a path whose enclosing modules are themselves
+                    // reached without a `use`.
+                    item.path_contains_renamed_item(),
+                    // Prefer the shortest path.
+                    item.path().len(),
+                ))
+            })
+            .copied()
     }
 }
 

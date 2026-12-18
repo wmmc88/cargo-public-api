@@ -193,15 +193,13 @@ pub enum Foo {
     assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
 }
 
-// `bindgen` can render a C enum as a module of constants plus a use-rename, which
-// makes the underlying type publicly reachable both as `_E::Type` and as `E`.
-// Whenever a type is reachable by several public paths, the path chosen to
-// render references to it must not depend on how the items reach the crate
-// root.
+// `bindgen` renders a C enum as a module of constants plus a use-rename, which
+// makes the underlying type reachable both as `_E::Type` and as `E`. Moving
+// such generated code into a private module and re-exporting it does not change
+// what any of it is called, so the API must be reported identically.
 //
-// `_E::Type` aliases a primitive and `_S::Type` is a struct, because a
-// re-export of a primitive has no item id to inline with and therefore takes a
-// different path through item processing than a re-export of a real item.
+// `_E::Type` is a type alias and `_S::Type` is a struct, so that the coverage
+// is not specific to one kind of rustdoc item.
 #[test]
 fn diff_empty_when_moving_items_into_reexported_private_module() {
     let v1 = rustdoc_json_for_lib(
@@ -254,10 +252,8 @@ pub use generated::S;
     assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
 }
 
-// Same reachability as `diff_empty_when_moving_items_into_reexported_private_module`,
-// but here the only difference between the two crates is the syntax of the
-// re-export itself, which isolates path selection from any change in module
-// nesting.
+// Exporting a module's contents with a glob and listing the same names one by
+// one expose the same API and must be reported identically.
 #[test]
 fn diff_empty_when_switching_glob_reexport_to_named_reexport() {
     let v1 = rustdoc_json_for_lib(
@@ -308,6 +304,159 @@ pub use generated::E;
 pub use generated::PE;
 pub use generated::PS;
 pub use generated::S;
+    "#,
+    );
+
+    assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
+}
+
+// Here an item and an alias of it are exported side by side rather than nested
+// inside a re-exported module, so both names sit directly at the crate root.
+#[test]
+fn diff_empty_when_reexporting_an_item_alongside_its_alias() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+mod generated {
+    pub struct Original;
+    pub use Original as Alias;
+    pub type P = *mut Original;
+}
+
+pub use generated::*;
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+mod generated {
+    pub struct Original;
+    pub use Original as Alias;
+    pub type P = *mut Original;
+}
+
+pub use generated::Alias;
+pub use generated::Original;
+pub use generated::P;
+    "#,
+    );
+
+    assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
+}
+
+// Declaring a module before or after a renamed re-export of it does not change
+// the API, so the order the two appear in must not affect what is reported.
+#[test]
+fn diff_empty_when_reordering_a_renamed_module_reexport() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+pub use original as alias;
+pub mod original {
+    pub struct T;
+}
+pub fn f(_: alias::T) {}
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+pub mod original {
+    pub struct T;
+}
+pub use original as alias;
+pub fn f(_: alias::T) {}
+    "#,
+    );
+
+    assert_no_textual_public_api_diff(v1.json_path, v2.json_path);
+}
+
+// `shallow` is a shorter way to reach `T` than the module `T` is declared in.
+// A reference to `T` is reported at its declaration rather than through the
+// shorter alias.
+#[test]
+fn reference_prefers_declaration_path_over_shorter_module_reexport() {
+    let lib = rustdoc_json_for_lib(
+        r#"
+pub mod deep {
+    pub mod inner {
+        pub struct T;
+    }
+}
+pub use deep::inner as shallow;
+pub fn f(_: deep::inner::T) {}
+    "#,
+    );
+
+    let api = public_api::Builder::from_rustdoc_json(lib.json_path)
+        .build()
+        .unwrap()
+        .to_string();
+
+    assert!(api.contains("pub fn lib::f(lib::deep::inner::T)"), "{api}");
+}
+
+// Adding a shorter alias for a module only makes new names available, so
+// nothing already in the API may be reported as changed.
+//
+// The items reachable through the alias are listed a second time, and each is
+// reported at the path it is declared at rather than through the alias. That is
+// why entries naming `lib::deep::inner::T` appear as added even though that
+// type already existed.
+#[test]
+fn diff_only_adds_items_when_adding_a_shorter_module_reexport() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+pub mod deep {
+    pub mod inner {
+        pub struct T;
+    }
+}
+pub fn f(_: deep::inner::T) {}
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+pub mod deep {
+    pub mod inner {
+        pub struct T;
+    }
+}
+pub use deep::inner as shallow;
+pub fn f(_: deep::inner::T) {}
+    "#,
+    );
+
+    assert_public_api_diff(
+        v1.json_path,
+        v2.json_path,
+        "diff_add_shorter_module_reexport",
+    );
+}
+
+// The same as `diff_empty_when_switching_glob_reexport_to_named_reexport`, but
+// the module is public, so the items are also reachable where they are
+// declared. The extra reachable path must not make the two spellings of the
+// re-export differ.
+#[test]
+fn diff_empty_when_switching_glob_to_named_reexport_of_public_module() {
+    let v1 = rustdoc_json_for_lib(
+        r#"
+pub mod m {
+    pub struct T;
+}
+pub use m::*;
+pub type P = *mut T;
+    "#,
+    );
+
+    let v2 = rustdoc_json_for_lib(
+        r#"
+pub mod m {
+    pub struct T;
+}
+pub use m::T;
+pub type P = *mut T;
     "#,
     );
 

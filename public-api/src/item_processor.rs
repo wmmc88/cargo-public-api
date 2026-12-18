@@ -29,6 +29,11 @@ struct UnprocessedItem<'c> {
 
     /// The Id of the item to process.
     id: Id,
+
+    /// Whether a glob re-export is what brings this item into `parent_path`.
+    /// Such an item is named by a `use` even though the `use` records no
+    /// overridden name for it.
+    via_glob: bool,
 }
 
 /// Processes items to find more items and to figure out the path to each item.
@@ -78,11 +83,13 @@ impl<'c> ItemProcessor<'c> {
         parent_path: Vec<PathComponent<'c>>,
         parent_id: Option<Id>,
         id: Id,
+        via_glob: bool,
     ) {
         self.work_queue.push_front(UnprocessedItem {
             parent_path,
             parent_id,
             id,
+            via_glob,
         });
     }
 
@@ -141,6 +148,7 @@ impl<'c> ItemProcessor<'c> {
                     unprocessed_item.parent_path.clone(),
                     unprocessed_item.parent_id,
                     item_id,
+                    true,
                 );
             }
         } else {
@@ -244,7 +252,7 @@ impl<'c> ItemProcessor<'c> {
         let impls = impls_for_item(item).into_iter().flatten();
 
         for &id in &children {
-            self.add_to_work_queue(finished_item.path().into(), Some(item.id), id);
+            self.add_to_work_queue(finished_item.path().into(), Some(item.id), id, false);
         }
 
         // As usual, impls are special. We want impl items to appear grouped
@@ -257,7 +265,7 @@ impl<'c> ItemProcessor<'c> {
             for a in &mut path {
                 a.hide = true;
             }
-            self.add_to_work_queue(path, Some(item.id), id);
+            self.add_to_work_queue(path, Some(item.id), id, false);
         }
 
         self.output.push(finished_item);
@@ -369,6 +377,7 @@ impl<'c> UnprocessedItem<'c> {
                 item,
                 overridden_name,
                 sorting_prefix: sorting_prefix(item),
+                via_glob: self.via_glob,
             },
             type_,
             hide: false,
@@ -487,7 +496,7 @@ pub fn impls_for_item(item: &Item) -> Option<&[Id]> {
 
 pub(crate) fn public_api_in_crate(crate_: &Crate, options: Options) -> super::PublicApi {
     let mut item_processor = ItemProcessor::new(crate_, options);
-    item_processor.add_to_work_queue(vec![], None, crate_.root);
+    item_processor.add_to_work_queue(vec![], None, crate_.root, false);
     item_processor.run();
 
     let context = RenderingContext {

@@ -17,6 +17,11 @@ pub struct NameableItem<'c> {
 
     /// See [`crate::item_processor::sorting_prefix()`] docs for an explanation why we have this.
     pub sorting_prefix: u8,
+
+    /// Whether a glob re-export is what makes this item reachable at this path.
+    /// Such an item is named by a `use` under the name it was declared with,
+    /// even though no [`Self::overridden_name`] is recorded for it.
+    pub via_glob: bool,
 }
 
 impl NameableItem<'_> {
